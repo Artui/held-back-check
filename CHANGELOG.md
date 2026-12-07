@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **A ceiling a direct dependency's own release declares is reported, not
+  failed.** When the installed release of a direct dependency, read with the
+  extras the project asks of it, excludes the newer release of another direct
+  dependency, and nothing below that ceiling was missed, the hold is listed under
+  "Capped upstream" with the requirement that caps it, as a notice, and the step
+  passes. `pydantic-ai-slim` 2.78 capping `[mcp]` at `fastmcp-slim<4.2.6` is the
+  case: no declaration in the consumer can lift it. When upstream lifts the
+  ceiling, the next run fails as an ordinary hold. A newer dependency release
+  that conflicts with what the project declares still fails, since no installed
+  release excludes it.
+
 ## [0.1.0] — 2026-10-06
 
 ### Added

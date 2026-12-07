@@ -128,6 +128,21 @@ in `pyproject.toml` or, to keep it out of what you publish, in
 `[tool.uv] constraint-dependencies`. The check honours both. Do not silence the
 step.
 
+### A ceiling upstream declares
+
+A direct dependency's own release can cap another of your direct dependencies,
+as `pydantic-ai-slim` 2.78 capped its `[mcp]` extra at `fastmcp-slim<4.2.6`.
+Nothing in your project can lift that ceiling short of downgrading the
+dependency that declares it. So when the installed release of a direct
+dependency, read with the extras your project asks of it, excludes the newer
+release, and nothing below that ceiling was missed, the check reports the hold
+under "Capped upstream" as a notice and does not fail. When upstream lifts the
+ceiling, the next run fails as an ordinary hold, which is the signal to adopt.
+
+This does not reach the case the check was written for. There the *newer*
+release of a dependency conflicts with what the project declares, so that
+dependency is the one held back, and no installed release excludes its newer one.
+
 ### Direct dependencies only
 
 The check covers direct dependencies only. When a transitive dependency is held
@@ -139,7 +154,7 @@ repository is also the one that can fix it.
 | Status | Meaning |
 | --- | --- |
 | 0 | Nothing is held back. |
-| 1 | Something is held back past the window. |
+| 1 | Something is held back past the window, and no ceiling upstream declares explains it. |
 | 2 | The check could not look. Causes include an index that cannot be reached or whose answer cannot be read, an unparseable requirement, a missing import, or an environment with none of the declared dependencies installed. |
 
 The action fails rather than warns. A scheduled run's warnings go unread, so a

@@ -759,3 +759,127 @@ def test_pyproject_is_read_with_tomllib_or_tomli(
     monkeypatch.setitem(sys.modules, "tomllib", tomli if stdlib else None)
 
     assert load_script().tomllib is tomli
+
+
+# -- a ceiling a direct dependency's own release declares ---------------------
+
+
+def _holder(root: Path, name: str, version: str, *requires: str) -> None:
+    info = root / f"{name.replace('-', '_')}-{version}.dist-info"
+    info.mkdir()
+    lines = "".join(f"Requires-Dist: {line}\n" for line in requires)
+    (info / "METADATA").write_text(
+        f"Metadata-Version: 2.1\nName: {name}\nVersion: {version}\n{lines}"
+    )
+
+
+def _capped_project(
+    script: ModuleType, root: Path, monkeypatch: pytest.MonkeyPatch, installed: str
+) -> None:
+    # The shape that failed django-spec-agents: pydantic-ai-slim 2.78 capped its
+    # ``[mcp]`` extra at ``fastmcp-slim<4.2.6`` while the project allowed ``<5``.
+    _pyproject(
+        root,
+        "pydantic-ai-slim[mcp]>=2.69,<3",
+        "fastmcp-slim[client]>=4.0.0,<5",
+        "tomli; python_version < '3'",
+    )
+    _holder(
+        root / "site",
+        "pydantic-ai-slim",
+        "2.79.0",
+        "httpx2>=2.7",
+        "not a requirement",
+        "fastmcp-slim>=3",
+        'fastmcp-slim[client]<4.2.6,>=3.3.0; extra == "mcp"',
+    )
+    monkeypatch.syspath_prepend(str(root / "site"))
+    _index(
+        script,
+        monkeypatch,
+        pydantic_ai_slim=("2.79.0", [_wheel("2.79.0", 30)]),
+        fastmcp_slim=(
+            installed,
+            [
+                _wheel(version, days, name="fastmcp_slim")
+                for version, days in (("4.2.4", 40), ("4.2.5", 30), ("4.2.6", 12), ("4.2.7", 3))
+            ],
+        ),
+    )
+
+
+def test_a_ceiling_a_direct_dependency_declares_is_reported_and_does_not_fail(
+    script: ModuleType,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    (tmp_path / "site").mkdir()
+    _capped_project(script, tmp_path, monkeypatch, "4.2.5")
+    monkeypatch.setattr(script, "ask_the_resolver", pytest.fail)
+    report = tmp_path / "held-back.md"
+
+    assert script.main(["--project", str(tmp_path), "--report", str(report)]) == 0
+    text = report.read_text()
+    assert "### Held back" not in text
+    assert "### Capped upstream" in text
+    assert (
+        "- `fastmcp-slim` 4.2.5: 4.2.6 excluded by `pydantic-ai-slim 2.79.0: "
+        'fastmcp-slim[client]<4.2.6,>=3.3.0; extra == "mcp"`' in text
+    )
+    out = capsys.readouterr().out
+    assert "::notice title=Capped upstream%3A fastmcp-slim::" in out
+    assert "::error" not in out
+
+
+def test_a_release_below_the_upstream_ceiling_that_did_not_resolve_still_fails(
+    script: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / "site").mkdir()
+    _capped_project(script, tmp_path, monkeypatch, "4.2.4")
+    report = tmp_path / "held-back.md"
+
+    assert script.main(["--project", str(tmp_path), "--report", str(report), "--no-explain"]) == 1
+    text = report.read_text()
+    assert "| `fastmcp-slim` | 4.2.4 | 4.2.6," in text
+    assert "### Capped upstream" not in text
+
+
+def test_a_ceiling_in_an_extra_the_project_does_not_ask_for_does_not_count(
+    script: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / "site").mkdir()
+    _capped_project(script, tmp_path, monkeypatch, "4.2.5")
+    _pyproject(tmp_path, "pydantic-ai-slim>=2.69,<3", "fastmcp-slim[client]>=4.0.0,<5")
+
+    assert script.main(["--project", str(tmp_path), "--no-explain"]) == 1
+
+
+def test_the_case_the_check_was_written_for_still_fails(
+    script: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The newer pydantic-ai-slim caps ag-ui-protocol below what the project
+    # requires. The installed 2.46 does not exclude 2.51, so no ceiling explains it.
+    (tmp_path / "site").mkdir()
+    _pyproject(tmp_path, "pydantic-ai-slim[ag-ui]>=2.37,<3", "ag-ui-protocol>=1.0")
+    _holder(
+        tmp_path / "site",
+        "pydantic-ai-slim",
+        "2.46.0",
+        'ag-ui-protocol>=0.1.8; extra == "ag-ui"',
+    )
+    monkeypatch.syspath_prepend(str(tmp_path / "site"))
+    _index(
+        script,
+        monkeypatch,
+        pydantic_ai_slim=("2.46.0", [_wheel("2.46.0", 30), _wheel("2.51.0", 10)]),
+        ag_ui_protocol=("1.0.0", [_wheel("1.0.0", 30, name="ag_ui_protocol")]),
+    )
+
+    assert script.main(["--project", str(tmp_path), "--no-explain"]) == 1
+
+
+def test_a_declared_dependency_that_is_not_installed_caps_nothing(script: ModuleType) -> None:
+    requested = {"no-such-distribution-here": {"mcp"}}
+
+    assert script.upstream_caps("fastmcp-slim", Version("4.2.6"), requested) == []
