@@ -38,6 +38,12 @@ adopted here anyway, and on a weekly schedule it delays a real report by at most
 one run. A newer release still inside the window is reported as a notice and
 never fails the job, so it is visible without flapping.
 
+A hold that a direct dependency's installed release explains -- it declares a
+ceiling, under the extras this project asks of it, that excludes the newer
+release, and nothing below the ceiling was missed -- is reported as a notice and
+does not fail. Upstream wrote that ceiling down and is where it is lifted; the
+case above is untouched, because there no installed release excludes the newer.
+
 For each hold the resolver is asked why, by re-locking with that release
 required (``uv lock --dry-run --upgrade-package 'name==X'``). uv's derivation
 names the requirement that excludes it. ``uv tree --invert`` cannot: the
@@ -75,7 +81,7 @@ import sys
 import time
 import urllib.request
 from collections.abc import Iterable, Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 # The script runs in the project's own environment, because what it measures is
@@ -136,6 +142,9 @@ class Finding:
     installed: Version
     newest: Release | None
     settled: Release | None
+    # The requirements of installed direct dependencies that exclude ``settled``:
+    # a ceiling upstream declared on its own release, reported and not failed.
+    caps: tuple[str, ...] = ()
 
     @property
     def held(self) -> bool:
@@ -146,6 +155,11 @@ class Finding:
     def fresh(self) -> bool:
         """Installed below a release that is still inside the age window, and nothing older."""
         return not self.held and self.newest is not None and self.installed < self.newest.version
+
+    @property
+    def failing(self) -> bool:
+        """Held, and not by a ceiling a direct dependency's installed release declares."""
+        return self.held and not self.caps
 
 
 def declared_requirements(pyproject: dict[str, Any]) -> Iterator[str]:
@@ -322,6 +336,59 @@ def classify(
     )
 
 
+def requested_extras(pyproject: dict[str, Any]) -> dict[NormalizedName, set[str]]:
+    """The extras the drift job installs of each direct dependency, from every line naming it."""
+    extras = ("", *pyproject.get("project", {}).get("optional-dependencies", {}))
+    requested: dict[NormalizedName, set[str]] = {}
+    for line in declared_requirements(pyproject):
+        requirement = _applicable(line, extras)
+        if requirement is not None:
+            name = canonicalize_name(requirement.name)
+            requested.setdefault(name, set()).update(requirement.extras)
+    return requested
+
+
+def upstream_caps(
+    name: NormalizedName,
+    version: Version,
+    requested: dict[NormalizedName, set[str]],
+) -> list[tuple[str, SpecifierSet]]:
+    """Requirements of installed direct dependencies on ``name`` that exclude ``version``.
+
+    Only a direct dependency's installed release, read with the extras this
+    project asks of it: that is a ceiling upstream wrote down on purpose, and
+    upstream is where it is lifted. It does not reach the case this check was
+    written for, where the *newer* release of a dependency conflicts with what
+    the project declares, and so holds that dependency itself back: no
+    installed release excludes the newer one there, so it still fails.
+    """
+    caps: list[tuple[str, SpecifierSet]] = []
+    for holder, extras in sorted(requested.items()):
+        if holder == name:
+            continue
+        try:
+            distribution = importlib.metadata.distribution(holder)
+        except importlib.metadata.PackageNotFoundError:
+            continue
+        for line in distribution.requires or []:
+            try:
+                requirement = Requirement(line)
+            except InvalidRequirement:
+                # Not ours to parse; skipping it can only leave a hold failing.
+                continue
+            if canonicalize_name(requirement.name) != name:
+                continue
+            marker = requirement.marker
+            if marker is not None and not any(
+                marker.evaluate({"extra": extra}) for extra in ("", *sorted(extras))
+            ):
+                continue
+            if not requirement.specifier.contains(version, prereleases=True):
+                label = f"{distribution.metadata['Name']} {distribution.version}: {line}"
+                caps.append((label, requirement.specifier))
+    return caps
+
+
 def fetch_files(name: NormalizedName) -> list[dict[str, Any]]:
     request = urllib.request.Request(f"{INDEX}/{name}/", headers={"Accept": ACCEPT})
     attempt = 0
@@ -408,7 +475,8 @@ def report(
     min_age_days: int,
     now: datetime.datetime,
 ) -> str:
-    held = [finding for finding in findings if finding.held]
+    held = [finding for finding in findings if finding.failing]
+    capped = [finding for finding in findings if finding.held and finding.caps]
     fresh = [finding for finding in findings if finding.fresh]
     lines = [
         f"Checked {len(findings)} direct "
@@ -464,7 +532,23 @@ def report(
                 f"{_age(now, finding.newest.published)}"
             )
         lines.append("")
-    if not held and not fresh:
+    if capped:
+        lines += [
+            "### Capped upstream",
+            "",
+            "Not a failure: a direct dependency's installed release declares a ceiling",
+            "that excludes the newer release, and nothing below that ceiling is missed.",
+            "That ceiling is upstream's to lift; when it goes, this becomes a hold.",
+            "",
+        ]
+        for finding in capped:
+            assert finding.settled is not None
+            lines.append(
+                f"- `{finding.name}` {finding.installed}: {finding.settled.version} excluded by "
+                + "; ".join(f"`{cap}`" for cap in finding.caps)
+            )
+        lines.append("")
+    if not held and not fresh and not capped:
         lines.append("Every direct dependency resolved to its newest allowed release.")
     return "\n".join(lines)
 
@@ -496,13 +580,25 @@ def _check(args: argparse.Namespace) -> int:
     now = datetime.datetime.now(datetime.timezone.utc)
     min_age = datetime.timedelta(days=args.min_age_days)
 
+    requested = requested_extras(pyproject)
     findings: list[Finding] = []
     for name, declared in sorted(declared_bounds(pyproject).items()):
         installed = _installed(name)
         if installed is None:
             continue
         releases = releases_from_index(fetch_files(name), python)
-        findings.append(classify(name, installed, releases, declared, now, min_age))
+        finding = classify(name, installed, releases, declared, now, min_age)
+        if finding.held:
+            assert finding.settled is not None
+            caps = upstream_caps(name, finding.settled.version, requested)
+            bound = declared
+            for _, specifier in caps:
+                bound &= specifier
+            # Accepted only when the ceiling explains all of it: a release below
+            # it that still did not resolve is a hold of its own.
+            if caps and not classify(name, installed, releases, bound, now, min_age).held:
+                finding = replace(finding, caps=tuple(label for label, _ in caps))
+        findings.append(finding)
     if not findings:
         # Nothing declared is installed, so this is not running in the synced
         # environment, and passing would be a check that did not look.
@@ -513,7 +609,17 @@ def _check(args: argparse.Namespace) -> int:
 
     reasons: dict[NormalizedName, str] = {}
     for finding in findings:
-        if finding.held:
+        if finding.held and finding.caps:
+            assert finding.settled is not None
+            print(
+                _annotation(
+                    "notice",
+                    f"Capped upstream: {finding.name}",
+                    f"{finding.name} resolved to {finding.installed}; "
+                    f"{finding.settled.version} is excluded by " + "; ".join(finding.caps),
+                )
+            )
+        elif finding.held:
             assert finding.settled is not None
             reasons[finding.name] = (
                 "(not asked: --no-explain)"
@@ -553,7 +659,7 @@ def _check(args: argparse.Namespace) -> int:
     if summary:
         with open(summary, "a") as handle:
             handle.write(text + "\n")
-    return 1 if any(finding.held for finding in findings) else 0
+    return 1 if any(finding.failing for finding in findings) else 0
 
 
 if __name__ == "__main__":
