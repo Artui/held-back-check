@@ -82,10 +82,10 @@ The same report is appended to the job summary.
 ### Requirements
 
 - `uv` on `PATH`, from `astral-sh/setup-uv`.
-- A synced project environment that contains `packaging` (and `tomli` on Python
-  3.10). The action runs inside that environment, because what it measures is
-  that environment. pytest brings both packages. A project without pytest must
-  declare them in a dependency group.
+- A synced project environment on Python 3.11 or later that contains
+  `packaging`. The action runs inside that environment, because what it measures
+  is that environment. pytest brings `packaging`. A project without pytest must
+  declare it in a dependency group.
 - Network access to `pypi.org`. Every direct dependency is looked up there, so
   one served only from another index stops the check with exit 2.
 - A Linux or macOS runner. The action's shell steps have not been run on

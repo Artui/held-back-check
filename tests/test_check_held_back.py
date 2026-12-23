@@ -31,13 +31,12 @@ from types import ModuleType
 from typing import Any
 
 import pytest
-import tomli
 from packaging.specifiers import SpecifierSet
 from packaging.version import Version
 
 from tests.helpers import SCRIPT, load_script
 
-_NOW = datetime.datetime(2026, 10, 6, 12, tzinfo=datetime.timezone.utc)
+_NOW = datetime.datetime(2026, 10, 6, 12, tzinfo=datetime.UTC)
 _WEEK = datetime.timedelta(days=7)
 _PY314 = Version("3.14.2")
 
@@ -225,7 +224,7 @@ def test_the_index_entry_pypi_serves_parses(script: ModuleType) -> None:
 
     assert release.version == Version("1.0.0")
     assert release.published == datetime.datetime(
-        2026, 9, 17, 18, 31, 19, 448434, tzinfo=datetime.timezone.utc
+        2026, 9, 17, 18, 31, 19, 448434, tzinfo=datetime.UTC
     )
 
 
@@ -573,7 +572,7 @@ class _FrozenDatetime:
     """The script's ``datetime`` module, with ``now`` fixed at ``_NOW``."""
 
     timedelta = datetime.timedelta
-    timezone = datetime.timezone
+    UTC = datetime.UTC
 
     class datetime(datetime.datetime):
         @classmethod
@@ -733,12 +732,15 @@ def test_run_as_a_script_it_exits_with_the_status(
 # -- the environment it runs in -----------------------------------------------
 
 
-def test_without_packaging_it_says_where_to_declare_it(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+@pytest.mark.parametrize("missing", ["packaging", "tomllib"])
+def test_without_an_import_it_says_what_the_environment_needs(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], missing: str
 ) -> None:
     # The script runs in the consumer's environment, so a missing import is a
-    # fact about that environment, and the message has to say so.
-    for name in [name for name in sys.modules if name.split(".")[0] == "packaging"]:
+    # fact about that environment, and the message has to say so. ``tomllib`` is
+    # what a Python below the floor lacks: exit 1 would read as a hold.
+    monkeypatch.setitem(sys.modules, missing, None)
+    for name in [name for name in sys.modules if name.startswith(f"{missing}.")]:
         monkeypatch.setitem(sys.modules, name, None)
 
     with pytest.raises(SystemExit) as exited:
@@ -747,18 +749,8 @@ def test_without_packaging_it_says_where_to_declare_it(
     assert exited.value.code == 2
     err = capsys.readouterr().err
     assert err.startswith("::error title=held-back-check cannot run::")
-    assert "declare packaging there, and tomli on Python 3.10" in err
-
-
-@pytest.mark.parametrize("stdlib", [True, False], ids=["tomllib", "tomli"])
-def test_pyproject_is_read_with_tomllib_or_tomli(
-    monkeypatch: pytest.MonkeyPatch, stdlib: bool
-) -> None:
-    # Both arms on every Python: ``tomllib`` is stood in by ``tomli`` where it
-    # does not exist, and hidden where it does.
-    monkeypatch.setitem(sys.modules, "tomllib", tomli if stdlib else None)
-
-    assert load_script().tomllib is tomli
+    assert missing in err.partition(" in ")[0]
+    assert "needs Python 3.11 or later, and packaging declared in a dependency group" in err
 
 
 # -- a ceiling a direct dependency's own release declares ---------------------

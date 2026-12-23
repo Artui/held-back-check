@@ -86,11 +86,14 @@ from typing import Any
 
 # The script runs in the project's own environment, because what it measures is
 # what that environment installed, so its imports have to be there already.
-# pytest brings ``packaging``, and ``tomli`` on 3.10, so a project that runs a
-# suite has both; one that does not declares them in a dependency group. Said
-# plainly, because a traceback ending in ``ModuleNotFoundError`` reads like a
-# defect in the check rather than in where it was run.
+# pytest brings ``packaging``, so a project that runs a suite has it; one that
+# does not declares it in a dependency group. Said plainly, because a traceback
+# ending in ``ModuleNotFoundError`` reads like a defect in the check rather than
+# in where it was run. ``tomllib`` is guarded with it for the same reason: it is
+# what a Python below the 3.11 floor lacks.
 try:
+    import tomllib
+
     from packaging.requirements import InvalidRequirement, Requirement
     from packaging.specifiers import InvalidSpecifier, SpecifierSet
     from packaging.utils import (
@@ -102,19 +105,11 @@ try:
         parse_wheel_filename,
     )
     from packaging.version import InvalidVersion, Version
-
-    # Guarded here rather than by a version check, so the tests can take both
-    # arms on any Python. ty assumes the 3.10 floor, where the first does not
-    # resolve, which is the case the second one is for.
-    try:
-        import tomllib  # ty: ignore[import-not-found]
-    except ModuleNotFoundError:  # Python 3.10
-        import tomli as tomllib
 except ModuleNotFoundError as missing:
     print(
         f"::error title=held-back-check cannot run::{missing} in {sys.executable}. The "
-        "check runs in the project's synced environment, so declare packaging there, "
-        "and tomli on Python 3.10, in a dependency group.",
+        "check runs in the project's synced environment, which needs Python 3.11 or "
+        "later, and packaging declared in a dependency group.",
         file=sys.stderr,
     )
     raise SystemExit(2) from missing
@@ -276,9 +271,8 @@ def _published(raw: str | None) -> datetime.datetime:
         # PEP 700 times are served for every file PyPI holds; a mirror that
         # omits them is treated as old, which can only make a hold *more*
         # visible, never hide one.
-        return datetime.datetime.min.replace(tzinfo=datetime.timezone.utc)
-    # ``fromisoformat`` accepts the trailing ``Z`` only from Python 3.11.
-    return datetime.datetime.fromisoformat(raw.replace("Z", "+00:00"))
+        return datetime.datetime.min.replace(tzinfo=datetime.UTC)
+    return datetime.datetime.fromisoformat(raw)
 
 
 def releases_from_index(files: Iterable[dict[str, Any]], python: Version) -> list[Release]:
@@ -577,7 +571,7 @@ def _check(args: argparse.Namespace) -> int:
         raise CannotCheck(f"no pyproject.toml in {args.project.resolve()}")
     pyproject = tomllib.loads(manifest.read_text())
     python = Version(platform.python_version())
-    now = datetime.datetime.now(datetime.timezone.utc)
+    now = datetime.datetime.now(datetime.UTC)
     min_age = datetime.timedelta(days=args.min_age_days)
 
     requested = requested_extras(pyproject)
