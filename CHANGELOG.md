@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Removed
+
+- **Python 3.10.** The check needs Python 3.11 or later in the environment it
+  runs in; Python 3.10 reached its end of life in October 2026. 0.2.0 is the
+  last release that supports it, so a drift job still on 3.10 keeps that pin. On
+  an older Python the check stops with exit 2 and says so.
+- **The `tomli` fallback.** `pyproject.toml` is read with the standard library's
+  `tomllib`, so `packaging` is the only package the environment has to contain.
+
 ## [0.2.0] — 2026-12-07
 
 ### Added

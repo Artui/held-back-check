@@ -28,12 +28,12 @@ repositories. They pin the action to a release's commit SHA, with a
    environment, as `uv run --no-sync python "$GITHUB_ACTION_PATH/check_held_back.py"`,
    so it is never imported as a package. Splitting it would mean shipping a
    package into environments that never asked for one.
-2. **Its imports are the standard library plus `packaging` (and `tomli` on
-   3.10), and that is a hard limit.** Every import has to already exist in the
-   consumer's environment. pytest brings these two, and nothing else can be
-   assumed. A new import means every consumer must declare it.
-3. **Python 3.10 is the floor**, because consumers run the script on whatever
-   Python they test with. The matrix covers 3.10 to 3.14, and every arm is
+2. **Its imports are the standard library plus `packaging`, and that is a hard
+   limit.** Every import has to already exist in the consumer's environment.
+   pytest brings `packaging`, and nothing else can be assumed. A new import
+   means every consumer must declare it.
+3. **Python 3.11 is the floor**, because consumers run the script on whatever
+   Python they test with. The matrix covers 3.11 to 3.14, and every arm is
    covered on every version. The tests load the script with an import hidden
    or substituted rather than branching on the version.
 4. **"Could not look" is never a pass.** Anything that stops the comparison
