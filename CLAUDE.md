@@ -35,7 +35,7 @@ repositories. They pin the action to a release's commit SHA, with a
 3. **Python 3.11 is the floor**, because consumers run the script on whatever
    Python they test with. The matrix covers 3.11 to 3.14, and every arm is
    covered on every version. The tests load the script with an import hidden
-   or substituted rather than branching on the version.
+   rather than branching on the version.
 4. **"Could not look" is never a pass.** Anything that stops the comparison
    raises `CannotCheck`, which exits 2 with an annotation. A new failure mode
    follows the same path.
